@@ -260,6 +260,34 @@ namespace WTFnetApp
             DisplayPingColorKey = GetPingColorKey(ping);
             DisplayJitterText = FormatJitterText(JitterMs);
             DisplayJitterColorKey = GetJitterColorKey(JitterMs);
+            if (HasFastPing && FastPingTelemetry != null)
+            {
+                var fast = FastPingTelemetry;
+                if (fast.MeasurementHeld && ping > 0)
+                    DisplayPingText = "~" + DisplayPingText;
+                if (fast.HasCorroboratedMiss)
+                {
+                    DisplayJitterText += " | ICMP TO";
+                    DisplayPingColorKey = "red";
+                }
+                else if (fast.PrimaryMissStatus == FastPingMissStatus.Unverified ||
+                         fast.SecondaryMissStatus == FastPingMissStatus.Unverified)
+                    DisplayJitterText += " | checking";
+                else if (fast.PrimaryMissStatus == FastPingMissStatus.Expected ||
+                         fast.SecondaryMissStatus == FastPingMissStatus.Expected)
+                    DisplayJitterText += " | fast miss";
+                if (fast.MeasurementHeld && !fast.HasCorroboratedMiss)
+                    DisplayPingColorKey = "gray";
+                // Preserve the deliberately sensitive pre-corroboration red
+                // hitch warning without calling it confirmed packet loss.
+                if (fast.EarlyMissWarning)
+                {
+                    DisplayPingColorKey = "red";
+                    if (fast.PrimaryMissStatus == FastPingMissStatus.None &&
+                        fast.SecondaryMissStatus == FastPingMissStatus.None)
+                        DisplayJitterText += " | fast hitch";
+                }
+            }
 
             DisplayTunnelState = BuildTunnelState();
             DisplayNatText = GetNatText(natState);
@@ -393,6 +421,17 @@ namespace WTFnetApp
 
             return new FastPingTelemetrySnapshot
             {
+                MeasurementTarget = src.MeasurementTarget,
+                MeasurementHeld = src.MeasurementHeld,
+                MeasurementStale = src.MeasurementStale,
+                MeasurementBaselineMs = src.MeasurementBaselineMs,
+                MeasurementFloorMs = src.MeasurementFloorMs,
+                MeasurementJitterMs = src.MeasurementJitterMs,
+                MeasurementBadQualityRate = src.MeasurementBadQualityRate,
+                PrimaryLastSampleMs = src.PrimaryLastSampleMs,
+                SecondaryLastSampleMs = src.SecondaryLastSampleMs,
+                PrimaryMissStatus = src.PrimaryMissStatus,
+                SecondaryMissStatus = src.SecondaryMissStatus,
                 PrimaryTarget = src.PrimaryTarget,
                 SecondaryTarget = src.SecondaryTarget,
                 InstantMs = src.InstantMs,
@@ -595,3 +634,4 @@ namespace WTFnetApp
         }
     }
 }
+

@@ -398,6 +398,8 @@ namespace WTFnetApp
                 " | loss=" + ShortLoss(s.LossRate) +
                 " | conf=" + ShortConf(s.Confidence) +
                 " | stale=" + s.IsStale +
+                " | fastMiss=" + (s.FastPingTelemetry != null ? s.FastPingTelemetry.MissSummary : "none") +
+                " | held=" + (s.FastPingTelemetry != null && s.FastPingTelemetry.MeasurementHeld) +
                 " | quality=" + ShortHealth(s.HealthState) +
                 " | valid=" + (speedifyValid ? "True" : "False"));
         }
@@ -1435,6 +1437,9 @@ namespace WTFnetApp
             if (state.HealthState == UnifiedNetworkHealthState.Stale || state.IsStale)
                 return "Stale";
 
+            if (state.HasFastPing && state.FastPingTelemetry != null && state.FastPingTelemetry.EarlyMissWarning)
+                return "FastHitch";
+
             return "None";
         }
 
@@ -1453,3 +1458,4 @@ namespace WTFnetApp
         }
     }
 }
+
