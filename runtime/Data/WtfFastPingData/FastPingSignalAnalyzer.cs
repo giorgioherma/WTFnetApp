@@ -287,7 +287,7 @@ namespace WTFnetApp
             double conf = s10.IsValid ? s10.AvgConfidence : s30.AvgConfidence;
 
             Logger.Log("fastping-agg",
-    $"avg={avg:0} max={max:0} p95={p95:0} j={jitter:0} loss={loss:0.00} " +
+    $"avg={avg:0} max={max:0} p95={p95:0} j={jitter:0} rawFastMiss={loss:0.00} " +
     $"bad={bad:0.00} conf={conf:0.00} " +
     $"q={s10.AvgQueueDelayMs:0.0} q95={s10.P95QueueDelayMs:0.0} " +
     $"qg={s10.QueueGrowthMsPerSec:+0.0;-0.0;0.0} qa={s10.QueueAccelerationMsPerSec2:+0.0;-0.0;0.0} " +
@@ -300,13 +300,17 @@ namespace WTFnetApp
 
         private TrackerState ClassifyState(FastPingState state)
         {
-            bool isStale = state.IsStale || state.HealthState == FastPingHealthState.Stale;
-            if (isStale)
+            bool isStale = state.MeasurementStale;
+            if (state.BothMissesCorroborated)
                 return TrackerState.Critical;
+            if (state.HasCorroboratedMiss)
+                return TrackerState.Warning;
+            if (isStale || state.MeasurementHeld)
+                return TrackerState.Healthy;
 
-            double baseline = state.BaselinePingMs > 0 ? state.BaselinePingMs : state.StablePingMs;
+            double baseline = state.MeasurementBaselineMs;
             double instant = state.InstantPingMs;
-            double jitter = state.JitterMs;
+            double jitter = state.MeasurementJitterMs;
 
             double deltaFromBaseline = (baseline > 0 && instant > 0) ? (instant - baseline) : 0;
 
@@ -318,9 +322,6 @@ namespace WTFnetApp
 
             if (state.HealthState == FastPingHealthState.OffBaseline)
                 return TrackerState.OffBaseline;
-
-            if (state.LossRate >= 0.20 || state.BadQualityRate >= 0.35)
-                return TrackerState.Critical;
 
             if (deltaFromBaseline >= CriticalSpikeDeltaMs || jitter >= CriticalJitterMs)
                 return TrackerState.Critical;
@@ -373,7 +374,9 @@ namespace WTFnetApp
                 "jit=" + FormatMs(state.JitterMs) + " | " +
                 "delta=" + FormatSignedMs(delta) + " | " +
                 "conf=" + Format01(state.Confidence) + " | " +
-                "loss=" + FormatPct(state.LossRate) + " | " +
+                "rawFastMiss=" + FormatPct(state.LossRate) + " | " +
+                "primaryMiss=" + state.PrimaryMissStatus + " | " +
+                "secondaryMiss=" + state.SecondaryMissStatus + " | " +
                 "bad=" + FormatPct(state.BadQualityRate) + " | " +
                 "spike=" + (state.SpikeDetected ? "1" : "0") + " | " +
                 "stale=" + (isStale ? "1" : "0") + " | " +
@@ -639,6 +642,8 @@ namespace WTFnetApp
                         ? Math.Max(0.0, stablePingMs - baselinePingMs)
                         : -1;
 
+                // Route-selection aggregates retain their historical stable RTT
+                // and raw fast-miss inputs. Live warning classification above does not.
                 samples[nextIndex] = new Sample
                 {
                     TimeUtc = timeUtc,
@@ -1132,3 +1137,4 @@ namespace WTFnetApp
         }
     }
 }
+

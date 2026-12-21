@@ -264,7 +264,7 @@ namespace WTFnetApp
 
         // Control results are independent diagnostics. They must never overwrite
         // the FastPing miss streaks or weighted failure history used by the UI.
-        // Control success freshness determines gray/stale status downstream.
+        // Control outcomes classify only an outstanding FastPing miss on the same host.
         public void ApplyControlProbeResult(string host, IPStatus? status, long rttMs)
         {
             if (string.IsNullOrWhiteSpace(host))
@@ -281,6 +281,14 @@ namespace WTFnetApp
                 DateTime now = DateTime.UtcNow;
                 if (firstControlResultUtc == DateTime.MinValue)
                     firstControlResultUtc = now;
+
+                ProbeTargetState target = string.Equals(primary.Host, host, StringComparison.OrdinalIgnoreCase)
+                    ? primary : secondary;
+                if ((status == IPStatus.Success && rttMs >= 0) || status == IPStatus.TimedOut)
+                {
+                    target.LastControlOutcomeUtc = now;
+                    target.LastControlSucceeded = status == IPStatus.Success;
+                }
 
                 if (status == IPStatus.Success && rttMs >= 0)
                 {
@@ -482,7 +490,7 @@ namespace WTFnetApp
                         bool isTimeout = reply.Status == IPStatus.TimedOut;
 
                         Logger.LogFastPingRaw("FAIL(" + reply.Status + ") | " + host + timing);
-                        RegisterMiss_NoLock(target);
+                        RegisterMiss_NoLock(target, isTimeout);
                         RecordEvaluationSample_NoLock(
                             target.Name,
                             host,
@@ -608,7 +616,7 @@ namespace WTFnetApp
                             bool isTimeout = reply.Status == IPStatus.TimedOut;
 
                             Logger.LogFastPingRaw("FAIL(" + reply.Status + ") | " + host + timing);
-                            RegisterMiss_NoLock(target);
+                            RegisterMiss_NoLock(target, isTimeout);
                             RecordEvaluationSample_NoLock(
                                 target.Name,
                                 host,
@@ -918,9 +926,10 @@ namespace WTFnetApp
             target.Confidence = ComputeConfidence_NoLock(target);
         }
 
-        private void RegisterMiss_NoLock(ProbeTargetState target)
+        private void RegisterMiss_NoLock(ProbeTargetState target, bool isTimeout = false)
         {
             target.ConsecutiveMisses++;
+            target.LastMissWasTimeout = isTimeout;
             PushOutcome_NoLock(target, false);
 
             int backoffMs = 0;
@@ -1034,6 +1043,9 @@ namespace WTFnetApp
                 if (badSuccess)
                     weightedBad += weight;
             }
+
+            // Successful bad RTTs are real impairment even when early misses are expected.
+            target.SuccessfulBadQualityRate = weightedTotal > 0 ? weightedBad / weightedTotal : 0;
 
             // misses count, but not as brutally as before
             for (int age = 0; age < target.OutcomeCount; age++)
@@ -1235,19 +1247,50 @@ namespace WTFnetApp
             bool secondaryFresh = IsFresh_NoLock(secondary);
 
             double bestStableProbe = ChooseBestStableProbe_NoLock(primaryFresh, secondaryFresh);
-            double bestInstantProbe = ChooseBestInstantProbe_NoLock(primaryFresh, secondaryFresh);
             double bestFloorProbe = ChooseBestFloorProbe_NoLock(primaryFresh, secondaryFresh);
             double bestBaselineProbe = ChooseBestBaselineProbe_NoLock(primaryFresh, secondaryFresh);
             double bestJitterProbe = ChooseBestJitterProbe_NoLock(primaryFresh, secondaryFresh);
 
             next.StablePingMs = bestStableProbe;
-            next.InstantPingMs = bestInstantProbe;
             next.FloorPingMs = bestFloorProbe;
             next.BaselinePingMs = bestBaselineProbe;
             next.JitterMs = bestJitterProbe;
 
-            next.SpikeDetected = !IsEvaluationWarmupActive_NoLock() &&
-                                 IsSpike_NoLock(bestInstantProbe, bestStableProbe, bestFloorProbe);
+            // Keep the existing stable/jitter/loss aggregates for the adaptive
+            // timeout, route evaluation and raw telemetry. The live measurement
+            // is a separate, unsmoothed FastPing reply with its own references.
+            bool primaryValid = primaryFresh && primary.ConsecutiveMisses == 0;
+            bool secondaryValid = secondaryFresh && secondary.ConsecutiveMisses == 0;
+            ProbeTargetState selected = null;
+            if (primaryValid && secondaryValid)
+                selected = primary.LastSampleMs >= secondary.LastSampleMs ? primary : secondary;
+            else if (primaryValid)
+                selected = primary;
+            else if (secondaryValid)
+                selected = secondary;
+            else if (primary.LastSuccessUtc != DateTime.MinValue || secondary.LastSuccessUtc != DateTime.MinValue)
+                selected = primary.LastSuccessUtc >= secondary.LastSuccessUtc ? primary : secondary;
+
+            next.MeasurementHeld = selected != null && !primaryValid && !secondaryValid;
+            next.MeasurementTarget = selected != null ? selected.Host : null;
+            next.InstantPingMs = selected != null ? Math.Max(1, selected.LastSampleMs) : -1;
+            next.MeasurementBaselineMs = selected != null ? selected.BaselinePingMs : -1;
+            next.MeasurementFloorMs = selected != null ? selected.FloorPingMs : -1;
+            next.MeasurementJitterMs = selected != null ? selected.JitterMs : -1;
+            next.MeasurementBadQualityRate = Math.Max(
+                primaryValid ? primary.SuccessfulBadQualityRate : 0,
+                secondaryValid ? secondary.SuccessfulBadQualityRate : 0);
+            next.SpikeDetected = !next.MeasurementHeld && !IsEvaluationWarmupActive_NoLock() &&
+                ((primaryValid && IsSpike_NoLock(Math.Max(1, primary.LastSampleMs), primary.StablePingMs, primary.FloorPingMs)) ||
+                 (secondaryValid && IsSpike_NoLock(Math.Max(1, secondary.LastSampleMs), secondary.StablePingMs, secondary.FloorPingMs)));
+
+            next.PrimaryMissStatus = ClassifyMiss_NoLock(primary);
+            next.SecondaryMissStatus = ClassifyMiss_NoLock(secondary);
+            next.MeasurementStale = !primaryFresh && !secondaryFresh &&
+                next.PrimaryMissStatus != FastPingMissStatus.Expected &&
+                next.SecondaryMissStatus != FastPingMissStatus.Expected;
+            next.PrimaryLastSampleMs = primary.LastSampleMs;
+            next.SecondaryLastSampleMs = secondary.LastSampleMs;
 
             next.LossRate = ComputeCombinedLoss_NoLock(primaryFresh, secondaryFresh);
             next.BadQualityRate = ComputeCombinedBadQuality_NoLock(primaryFresh, secondaryFresh);
@@ -1259,9 +1302,14 @@ namespace WTFnetApp
 
             next.PrimarySecondaryDivergenceMs = ComputeDivergence_NoLock(primaryFresh, secondaryFresh);
 
-            next.DisplayedPingMs = ComputeDisplayedPing_NoLock(next);
+            next.DisplayedPingMs = next.InstantPingMs;
             next.OffBaseline = ComputeOffBaseline_NoLock(next);
             next.HealthState = ComputeHealthState_NoLock(next);
+
+            if (next.PrimaryMissStatus != state.PrimaryMissStatus ||
+                next.SecondaryMissStatus != state.SecondaryMissStatus)
+                Logger.Log("fastping", "miss interpretation | primary=" + next.PrimaryMissStatus +
+                    " | secondary=" + next.SecondaryMissStatus + " | not game UDP loss");
 
             state = next;
         }
@@ -1288,66 +1336,28 @@ namespace WTFnetApp
 
         private bool ComputeOffBaseline_NoLock(FastPingState s)
         {
-            if (IsEvaluationWarmupActive_NoLock())
-                return false;
-
-            if (s.BaselinePingMs <= 0 || s.InstantPingMs <= 0)
-                return false;
-
-            if (s.InstantPingMs > s.BaselinePingMs + 12.0)
-                return true;
-
-            if (s.JitterMs > 10.0)
-                return true;
-
-            if (s.LossRate > 0.15)
-                return true;
-
-            if (s.BadQualityRate > 0.18)
-                return true;
-
-            return false;
-        }
-
-        private bool HasHardDegrade_NoLock()
-        {
-            return
-                primary.ConsecutiveMisses >= GetMissesBeforeDegrade() ||
-                secondary.ConsecutiveMisses >= GetMissesBeforeDegrade();
+            return !IsEvaluationWarmupActive_NoLock() && !s.MeasurementHeld &&
+                ((s.MeasurementBaselineMs > 0 && s.InstantPingMs > s.MeasurementBaselineMs + 12.0) ||
+                 s.MeasurementJitterMs > 10.0 || s.SpikeDetected);
         }
 
         private FastPingHealthState ComputeHealthState_NoLock(FastPingState s)
         {
-            if (IsEvaluationWarmupActive_NoLock())
-            {
-                if (s.IsStale || s.Confidence < 0.20)
-                    return FastPingHealthState.Stale;
-
-                return FastPingHealthState.Healthy;
-            }
-
-            bool hardDegrade = HasHardDegrade_NoLock();
-
-            if (s.IsStale || s.Confidence < 0.18)
-                return FastPingHealthState.Stale;
-
-            if (hardDegrade && s.LossRate >= 0.26)
+            if (s.BothMissesCorroborated)
                 return FastPingHealthState.Critical;
-
-            if (s.LossRate >= 0.42 || s.BadQualityRate >= 0.56)
-                return FastPingHealthState.Critical;
-
-            if ((s.SpikeDetected && s.JitterMs >= 14.0) ||
-                (s.InstantPingMs > 0 && s.BaselinePingMs > 0 && s.InstantPingMs > s.BaselinePingMs + 40.0) ||
-                s.JitterMs >= 20.0 ||
-                s.LossRate >= 0.28 ||
-                s.BadQualityRate >= 0.44)
+            if (s.HasCorroboratedMiss)
                 return FastPingHealthState.Warning;
-
-            if (s.OffBaseline)
-                return FastPingHealthState.OffBaseline;
-
-            return FastPingHealthState.Healthy;
+            if (s.MeasurementStale)
+                return FastPingHealthState.Stale;
+            if (s.MeasurementHeld || IsEvaluationWarmupActive_NoLock())
+                return FastPingHealthState.Healthy;
+            if (s.InstantPingMs >= 180 || s.MeasurementJitterMs >= 50)
+                return FastPingHealthState.Critical;
+            if (s.InstantPingMs >= 110 || s.MeasurementJitterMs >= 20 ||
+                s.MeasurementBadQualityRate >= 0.44 ||
+                (s.MeasurementBaselineMs > 0 && s.InstantPingMs > s.MeasurementBaselineMs + 40))
+                return FastPingHealthState.Warning;
+            return s.OffBaseline ? FastPingHealthState.OffBaseline : FastPingHealthState.Healthy;
         }
 
         private bool IsFresh_NoLock(ProbeTargetState target)
@@ -1377,31 +1387,6 @@ namespace WTFnetApp
                 return primary.StablePingMs;
 
             return secondary.StablePingMs;
-        }
-
-        private double ChooseBestInstantProbe_NoLock(bool primaryFresh, bool secondaryFresh)
-        {
-            if (primaryFresh && secondaryFresh)
-            {
-                if (primary.InstantPingMs > 0 && secondary.InstantPingMs > 0)
-                    return Math.Min(primary.InstantPingMs, secondary.InstantPingMs);
-
-                if (primary.InstantPingMs > 0)
-                    return primary.InstantPingMs;
-
-                return secondary.InstantPingMs;
-            }
-
-            if (primaryFresh)
-                return primary.InstantPingMs;
-
-            if (secondaryFresh)
-                return secondary.InstantPingMs;
-
-            if (primary.InstantPingMs > 0)
-                return primary.InstantPingMs;
-
-            return secondary.InstantPingMs;
         }
 
         private double ChooseBestFloorProbe_NoLock(bool primaryFresh, bool secondaryFresh)
@@ -1594,78 +1579,15 @@ namespace WTFnetApp
                 target.Confidence < 0.45;
         }
 
-        private double ComputeDisplayedPing_NoLock(FastPingState s)
+        private FastPingMissStatus ClassifyMiss_NoLock(ProbeTargetState target)
         {
-            double tunnel = s.TunnelLatencyMs;
-            double stable = s.StablePingMs;
-            double instant = s.InstantPingMs;
-            double baseline = s.BaselinePingMs;
-
-            if (s.IsStale)
-            {
-                if (tunnel > 0)
-                    return tunnel;
-                if (stable > 0)
-                    return stable;
-                if (instant > 0)
-                    return instant;
-                return -1;
-            }
-
-            // No tunnel available: prefer stable, but still react to real spikes
-            if (tunnel <= 0)
-            {
-                if (stable > 0 && instant > 0)
-                {
-                    bool hardSpike =
-                        (baseline > 0 && instant >= baseline + 34.0) ||
-                        (stable > 0 && instant >= stable + 26.0);
-
-                    if (hardSpike)
-                        return (0.65 * instant) + (0.35 * stable);
-
-                    return (0.20 * instant) + (0.80 * stable);
-                }
-
-                if (stable > 0)
-                    return stable;
-
-                if (instant > 0)
-                    return instant;
-
-                return -1;
-            }
-
-            // Tunnel only
-            if (stable <= 0)
-                return tunnel;
-
-            // Tunnel + stable probe available
-            bool tunnelLooksHigher =
-                tunnel > stable + 8.0;
-
-            bool instantSpike =
-                instant > 0 &&
-                (
-                    (baseline > 0 && instant >= baseline + 34.0) ||
-                    instant >= stable + 26.0 ||
-                    instant >= tunnel + 22.0
-                );
-
-            if (instantSpike)
-            {
-                double spikeAnchor = Math.Max(tunnel, stable);
-                return Math.Max(instant, spikeAnchor);
-            }
-
-            if (tunnelLooksHigher)
-            {
-                // trust tunnel more when it is consistently above probe
-                return (0.72 * tunnel) + (0.28 * stable);
-            }
-
-            // default: smoother display, less twitchy than before
-            return (0.58 * tunnel) + (0.42 * stable);
+            if (target.ConsecutiveMisses == 0)
+                return FastPingMissStatus.None;
+            if (!target.LastMissWasTimeout || target.LastControlOutcomeUtc == DateTime.MinValue ||
+                target.LastControlOutcomeUtc < target.LastSuccessUtc ||
+                (DateTime.UtcNow - target.LastControlOutcomeUtc).TotalMilliseconds > GetStaleAfterMs())
+                return FastPingMissStatus.Unverified;
+            return target.LastControlSucceeded ? FastPingMissStatus.Expected : FastPingMissStatus.Corroborated;
         }
 
         private sealed class ProbeTargetState
@@ -1681,6 +1603,10 @@ namespace WTFnetApp
             public DateTime LastProbeUtc;
             public DateTime LastSuccessUtc;
 
+            public bool LastMissWasTimeout;
+            public DateTime LastControlOutcomeUtc;
+            public bool LastControlSucceeded;
+            public double SuccessfulBadQualityRate;
             public double LastSampleMs = -1;
             public double InstantPingMs = -1;
             public double StablePingMs = -1;
@@ -1710,6 +1636,10 @@ namespace WTFnetApp
                 LastProbeUtc = DateTime.MinValue;
                 LastSuccessUtc = DateTime.MinValue;
 
+                LastMissWasTimeout = false;
+                LastControlOutcomeUtc = DateTime.MinValue;
+                LastControlSucceeded = false;
+                SuccessfulBadQualityRate = 0;
                 LastSampleMs = -1;
                 InstantPingMs = -1;
                 StablePingMs = -1;
@@ -1790,8 +1720,29 @@ namespace WTFnetApp
         Stale
     }
 
+    public enum FastPingMissStatus
+    {
+        None, Expected, Unverified, Corroborated
+    }
+
     public sealed class FastPingState
     {
+        public string MeasurementTarget;
+        public bool MeasurementHeld;
+        public bool MeasurementStale;
+        public double MeasurementBaselineMs = -1;
+        public double MeasurementFloorMs = -1;
+        public double MeasurementJitterMs = -1;
+        public double MeasurementBadQualityRate;
+        public double PrimaryLastSampleMs = -1;
+        public double SecondaryLastSampleMs = -1;
+        public FastPingMissStatus PrimaryMissStatus;
+        public FastPingMissStatus SecondaryMissStatus;
+        public bool HasCorroboratedMiss => PrimaryMissStatus == FastPingMissStatus.Corroborated ||
+            SecondaryMissStatus == FastPingMissStatus.Corroborated;
+        public bool BothMissesCorroborated => PrimaryMissStatus == FastPingMissStatus.Corroborated &&
+            SecondaryMissStatus == FastPingMissStatus.Corroborated;
+
         public string PrimaryTarget;
         public string SecondaryTarget;
 
@@ -1850,3 +1801,4 @@ namespace WTFnetApp
         }
     }
 }
+

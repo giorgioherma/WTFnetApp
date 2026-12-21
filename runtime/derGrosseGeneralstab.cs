@@ -196,7 +196,7 @@ namespace WTFnetApp
                 Logger.Log("control", "ICMP timeout observed | target=" + host +
                     " | source=control | not game UDP loss");
 
-            // Keep the normal probe's successful RTT for the overlay number.
+            // Keep normal probe results for corroboration and raw diagnostics only.
             // FastPing's regular publish tick carries it without touching the
             // sensitive FastPing failure history or creating extra UI ticks.
             fastPing.ApplyControlProbeResult(host, status, rtt);
@@ -2194,3 +2194,4 @@ namespace WTFnetApp
         }
     }
 }
+

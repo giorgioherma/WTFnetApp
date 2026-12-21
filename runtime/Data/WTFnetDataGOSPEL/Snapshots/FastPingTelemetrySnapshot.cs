@@ -4,6 +4,24 @@ namespace WTFnetApp
 {
     public sealed class FastPingTelemetrySnapshot
     {
+        public string MeasurementTarget;
+        public bool MeasurementHeld;
+        public bool MeasurementStale;
+        public double MeasurementBaselineMs = -1;
+        public double MeasurementFloorMs = -1;
+        public double MeasurementJitterMs = -1;
+        public double MeasurementBadQualityRate;
+        public double PrimaryLastSampleMs = -1;
+        public double SecondaryLastSampleMs = -1;
+        public FastPingMissStatus PrimaryMissStatus;
+        public FastPingMissStatus SecondaryMissStatus;
+        public bool HasCorroboratedMiss => PrimaryMissStatus == FastPingMissStatus.Corroborated ||
+            SecondaryMissStatus == FastPingMissStatus.Corroborated;
+        public bool BothMissesCorroborated => PrimaryMissStatus == FastPingMissStatus.Corroborated &&
+            SecondaryMissStatus == FastPingMissStatus.Corroborated;
+        public bool EarlyMissWarning => LossRate >= 0.20;
+        public string MissSummary => "primary=" + PrimaryMissStatus + ",secondary=" + SecondaryMissStatus;
+
         public string PrimaryTarget;
         public string SecondaryTarget;
 
@@ -56,3 +74,4 @@ namespace WTFnetApp
         public string HealthState;
     }
 }
+

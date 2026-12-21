@@ -28,3 +28,7 @@ jobs:
 
     - name: Build solution
       run: msbuild WTFnetApp.slnx /p:Configuration=Release
+
+    - name: FastPing measurement authority regression
+      shell: powershell
+      run: .\tests\FastPingAuthority.ps1

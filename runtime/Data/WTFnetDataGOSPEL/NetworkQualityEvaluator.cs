@@ -4,9 +4,6 @@ namespace WTFnetApp
 {
     public static class NetworkQualityEvaluator
     {
-        private const double CriticalLoss = 0.40;
-        private const double WarningLoss = 0.20;
-
         private const double CriticalLatency = 180;
         private const double WarningLatency = 110;
 
@@ -17,29 +14,30 @@ namespace WTFnetApp
 
         public static void ClassifyFastPing(UnifiedNetworkState state)
         {
+            var fast = state.FastPingTelemetry;
+            // A successful fast reply is authoritative even when control is stale
+            // or has missed. A timeout is a warning only when corroborated.
+            if (fast != null && fast.BothMissesCorroborated)
+            {
+                state.HealthState = UnifiedNetworkHealthState.Critical;
+                return;
+            }
+
+            if (fast != null && fast.HasCorroboratedMiss)
+            {
+                state.HealthState = UnifiedNetworkHealthState.Warning;
+                return;
+            }
+
             if (state.IsStale)
             {
                 state.HealthState = UnifiedNetworkHealthState.Stale;
                 return;
             }
 
-            if (state.LatencyMs <= 0)
+            if (state.LatencyMs <= 0 || (fast != null && fast.MeasurementHeld))
             {
                 state.HealthState = UnifiedNetworkHealthState.Unknown;
-                return;
-            }
-
-            // Preserve pre-control FastPing UI reactivity. The fast miss rate
-            // indicates probe hitches, NOT proven game/network packet loss.
-            // UnifiedNetworkState.LossRate belongs to ControlProbe only.
-            double fastRawFailureRate = state.FastPingTelemetry != null
-                ? state.FastPingTelemetry.LossRate : 0;
-            double effectiveLoss = EffectiveLoss(fastRawFailureRate);
-
-            // only truly awful loss should go straight critical
-            if (effectiveLoss >= CriticalLoss)
-            {
-                state.HealthState = UnifiedNetworkHealthState.Critical;
                 return;
             }
 
@@ -49,20 +47,13 @@ namespace WTFnetApp
                 return;
             }
 
-            // warning if multiple signs of trouble, not just tiny fake loss
-            if (effectiveLoss >= WarningLoss)
-            {
-                state.HealthState = UnifiedNetworkHealthState.Warning;
-                return;
-            }
-
             if (state.LatencyMs >= WarningLatency || state.JitterMs >= WarningJitter || state.BadQualityRate >= 0.35)
             {
                 state.HealthState = UnifiedNetworkHealthState.Warning;
                 return;
             }
 
-            if (state.BaselineLatencyMs > 0 && state.LatencyMs > state.BaselineLatencyMs + OffBaselineDelta)
+            if (state.SpikeDetected || (state.BaselineLatencyMs > 0 && state.LatencyMs > state.BaselineLatencyMs + OffBaselineDelta))
             {
                 state.HealthState = UnifiedNetworkHealthState.OffBaseline;
                 return;

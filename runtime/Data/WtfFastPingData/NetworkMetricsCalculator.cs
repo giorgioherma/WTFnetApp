@@ -9,15 +9,10 @@ namespace WTFnetApp
             FastPingState fastPing,
             FastPingSignalAnalyzer.FastPingAggregateSnapshot fastPingsnapshot)
         {
-            double resolvedPing = ChoosePositive(
-                fastPing.StablePingMs,
-                fastPing.InstantPingMs,
-                fastPing.DisplayedPingMs);
-
-            state.LatencyMs = resolvedPing;
-            state.JitterMs = fastPing.JitterMs;
-            state.BaselineLatencyMs = fastPing.BaselinePingMs;
-            state.FloorLatencyMs = fastPing.FloorPingMs;
+            state.LatencyMs = fastPing.InstantPingMs;
+            state.JitterMs = fastPing.MeasurementJitterMs;
+            state.BaselineLatencyMs = fastPing.MeasurementBaselineMs;
+            state.FloorLatencyMs = fastPing.MeasurementFloorMs;
 
             // Queue (FastPing derived)
             if (fastPingsnapshot != null && fastPingsnapshot.ValidQueueCount > 0)
@@ -37,29 +32,13 @@ namespace WTFnetApp
                 state.QueueDraining = false;
             }
 
-            // The overlay's numeric RTT comes from the independent normal ICMP
-            // control probe. FastPing remains the latency/hitch classifier and
-            // controls warning colors; its RTT is only a startup fallback until
-            // the first valid control reply. On timeout, hold the last control RTT
-            // while the existing control freshness policy handles gray/stale.
-            state.DisplayedPingMs = fastPing.ControlRttMs > 0
-                ? fastPing.ControlRttMs
-                : ChoosePositive(
-                    fastPing.DisplayedPingMs,
-                    fastPing.StablePingMs,
-                    fastPing.InstantPingMs);
-
+            state.DisplayedPingMs = fastPing.InstantPingMs;
             state.Confidence = fastPing.Confidence;
-            // Unified logs and downstream interpretation use control ICMP outcomes.
-            // FastPing raw misses still drive rapid UI warnings via telemetry.
+            // Independent observed ICMP timeout rate for diagnostics only.
             state.LossRate = fastPing.ControlLossRate;
-            state.BadQualityRate = fastPing.BadQualityRate;
-
+            state.BadQualityRate = fastPing.MeasurementBadQualityRate;
             state.SpikeDetected = fastPing.SpikeDetected;
-            // A functioning control probe determines gray/stale. Before its first
-            // sample, fall back to FastPing so startup has sensible behavior.
-            state.IsStale = fastPing.ControlHasResults
-                ? fastPing.ControlIsStale : fastPing.IsStale;
+            state.IsStale = fastPing.MeasurementStale;
 
             state.PrimaryLatencySource = "fastping";
             state.PrimaryJitterSource = "fastping";
@@ -127,3 +106,4 @@ namespace WTFnetApp
         }
     }
 }
+

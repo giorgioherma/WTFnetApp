@@ -71,10 +71,11 @@ namespace WTFnetApp
                 NetworkMetricsCalculator.ResolveFromFastPing(state, fastPing, fastPingSnapshot);
                 NetworkQualityEvaluator.ClassifyFastPing(state);
 
-                state.HealthReason = "FastPing latency/hitch warning; control ICMP RTT/loss/staleness";
-                state.Notes = speedifyUsable
-                    ? "ControlProbe displays RTT and supplies ICMP loss/stale; FastPing drives red hitch warnings; Speedify context attached."
-                    : "ControlProbe displays RTT and supplies ICMP loss/stale; FastPing drives red hitch warnings.";
+                state.HealthReason = "FastPing RTT; " + state.FastPingTelemetry.MissSummary;
+                state.Notes = "FastPing target=" + (fastPing.MeasurementTarget ?? "none") +
+                    ", held=" + fastPing.MeasurementHeld + ", control RTT=" + fastPing.ControlRttMs +
+                    ", control loss=" + fastPing.ControlLossRate + ", control stale=" + fastPing.ControlIsStale +
+                    (speedifyUsable ? ", Speedify context attached." : ".");
 
                 if (speedifyUsable)
                     ApplySpeedifyContextOnly(state, snapshot, fastPing);
@@ -605,6 +606,17 @@ namespace WTFnetApp
         {
             FastPingTelemetrySnapshot telemetry = state.FastPingTelemetry ?? new FastPingTelemetrySnapshot();
 
+            telemetry.MeasurementTarget = fastPing.MeasurementTarget;
+            telemetry.MeasurementHeld = fastPing.MeasurementHeld;
+            telemetry.MeasurementStale = fastPing.MeasurementStale;
+            telemetry.MeasurementBaselineMs = fastPing.MeasurementBaselineMs;
+            telemetry.MeasurementFloorMs = fastPing.MeasurementFloorMs;
+            telemetry.MeasurementJitterMs = fastPing.MeasurementJitterMs;
+            telemetry.MeasurementBadQualityRate = fastPing.MeasurementBadQualityRate;
+            telemetry.PrimaryLastSampleMs = fastPing.PrimaryLastSampleMs;
+            telemetry.SecondaryLastSampleMs = fastPing.SecondaryLastSampleMs;
+            telemetry.PrimaryMissStatus = fastPing.PrimaryMissStatus;
+            telemetry.SecondaryMissStatus = fastPing.SecondaryMissStatus;
             telemetry.PrimaryTarget = fastPing.PrimaryTarget;
             telemetry.SecondaryTarget = fastPing.SecondaryTarget;
             telemetry.InstantMs = fastPing.InstantPingMs;
@@ -740,3 +752,4 @@ namespace WTFnetApp
         }
     }
 }
+
