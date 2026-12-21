@@ -262,7 +262,10 @@ namespace WTFnetApp
                 nextModeColor != lastPaintedModeColor;
 
             if (!changed)
+            {
+                ApplyTopMost();
                 return;
+            }
 
             pingText = nextPingText;
             jitterText = nextJitterText;
